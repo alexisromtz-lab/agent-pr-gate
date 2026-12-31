@@ -1,5 +1,7 @@
 # Agent PR Gate
 
+[![CI](https://github.com/alexisromtz-lab/agent-pr-gate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alexisromtz-lab/agent-pr-gate/actions/workflows/ci.yml)
+
 **Your agent's pull request can pass every test and still make your code less safe.**
 
 Two failures hide especially well in AI-generated Python:
@@ -15,6 +17,8 @@ Two failures hide especially well in AI-generated Python:
 Agent PR Gate is one static GitHub Action (and one CLI command) that blocks both
 patterns on pull requests. It reads the AST and git objects only. **It never
 executes PR code.**
+
+<img src="docs/demo.gif" alt="agent-pr-gate --demo: a clean control PR passes while an agent PR is blocked for a fail-open default and colliding test slots" width="920">
 
 ## 60-second demo
 
@@ -207,7 +211,13 @@ exists inside the PR head is also blocked.
 ## How the PR comment looks
 
 The comment always carries a hidden marker, so subsequent runs update the same
-comment instead of spamming the pull request:
+comment instead of spamming the pull request. On a real GitHub pull request the
+blocked comment looks like this (see the closed
+[demo PR #1](https://github.com/alexisromtz-lab/agent-pr-gate/pull/1), which
+blocked at commit `c55c396` and then updated the same comment to `passed` after
+the fix in commit `16b5e3f`):
+
+<img src="docs/pr-blocked.png" alt="Agent PR Gate comment on a real pull request showing both checks blocked" width="760">
 
 ```markdown
 <!-- agent-pr-gate:comment -->
