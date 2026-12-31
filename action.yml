@@ -1,0 +1,197 @@
+name: Agent PR Gate
+description: >-
+  Static integrity gate for AI-agent pull requests: block fail-open defaults and
+  test methods that collide in the same class. Reads AST and git objects only;
+  never executes PR code.
+author: alexisromtz-lab
+
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  base:
+    description: >-
+      Base branch, tag, or commit to compare against. On pull_request events leave
+      empty to use the PR base SHA from the event.
+    required: false
+    default: ""
+  head:
+    description: >-
+      Head branch, tag, or commit to check. On pull_request events leave empty to
+      use the PR head SHA from the event; otherwise defaults to HEAD.
+    required: false
+    default: ""
+  path:
+    description: Relative directory or file inside the repository to scope the fail-open check.
+    required: false
+    default: "."
+  full:
+    description: >-
+      Scan the checked-out tree instead of only production Python changed by the PR
+      ("true" or "false"). Changed scope is the safe default for pull_request.
+    required: false
+    default: "false"
+  strict:
+    description: Promote fail-open stratum 2 to blocking ("true" or "false").
+    required: false
+    default: "false"
+  include-tests:
+    description: Measure test directories with the fail-open audit ("true" or "false").
+    required: false
+    default: "false"
+  exclude:
+    description: Comma-separated directory names to skip in the fail-open audit.
+    required: false
+    default: ""
+  extra-refs:
+    description: >-
+      Comma- or space-separated extra local refs to compare in the test-shadow check
+      (fetch them before using the Action if they are not in the checkout).
+    required: false
+    default: ""
+  comment:
+    description: Create or update the PR comment when running on a pull_request event.
+    required: false
+    default: "true"
+  token:
+    description: Optional GitHub token override for the comment; defaults to github.token.
+    required: false
+    default: ""
+  python-version:
+    description: Python interpreter used to run the gate and parse sources.
+    required: false
+    default: "3.12"
+
+outputs:
+  exit-code:
+    description: >-
+      0 passed · 1 blocked · 2 could not measure · 3 partial measurement ·
+      20 usage error (invalid --path).
+    value: ${{ steps.gate.outputs.exit-code }}
+  result:
+    description: Human label for exit-code (passed, blocked, error, partial).
+    value: ${{ steps.gate.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: false
+    - id: gate
+      shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FULL: ${{ inputs.full }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_INCLUDE_TESTS: ${{ inputs.include-tests }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_EXTRA_REFS: ${{ inputs.extra-refs }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        DEFAULT_TOKEN: ${{ github.token }}
+        EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -uo pipefail
+
+        base="$INPUT_BASE"
+        if [ -z "$base" ]; then
+          if [ -n "${EVENT_BASE_SHA:-}" ]; then
+            base="$EVENT_BASE_SHA"
+          elif [ -n "${GITHUB_BASE_REF:-}" ]; then
+            base="origin/${GITHUB_BASE_REF}"
+          else
+            echo "agent-pr-gate: base input is required outside a pull_request event" >&2
+            echo "exit-code=2" >> "$GITHUB_OUTPUT"
+            echo "result=error" >> "$GITHUB_OUTPUT"
+            exit 2
+          fi
+        fi
+
+        head="$INPUT_HEAD"
+        if [ -z "$head" ]; then
+          if [ -n "${EVENT_HEAD_SHA:-}" ]; then
+            head="$EVENT_HEAD_SHA"
+          else
+            head="HEAD"
+          fi
+        fi
+
+        args=(--repo . --base "$base" --head "$head" --path "$INPUT_PATH")
+        if [ "$INPUT_FULL" = "true" ]; then
+          args+=(--full)
+        fi
+        if [ "$INPUT_STRICT" = "true" ]; then
+          args+=(--strict)
+        fi
+        if [ "$INPUT_INCLUDE_TESTS" = "true" ]; then
+          args+=(--include-tests)
+        fi
+        if [ -n "$INPUT_EXCLUDE" ]; then
+          IFS=$' ,\t\n' read -r -a dirs <<< "$INPUT_EXCLUDE"
+          for dir in "${dirs[@]}"; do
+            if [ -n "$dir" ]; then
+              args+=(--exclude "$dir")
+            fi
+          done
+        fi
+        if [ -n "$INPUT_EXTRA_REFS" ]; then
+          IFS=$' ,\t\n' read -r -a refs <<< "$INPUT_EXTRA_REFS"
+          for ref in "${refs[@]}"; do
+            if [ -n "$ref" ]; then
+              args+=(--extra-ref "$ref")
+            fi
+          done
+        fi
+
+        work_dir="$(mktemp -d)"
+        trap 'rm -rf "$work_dir"' EXIT
+        comment_file="$work_dir/comment.md"
+        json_file="$work_dir/result.json"
+        args+=(--markdown-out "$comment_file" --json-out "$json_file")
+
+        post_comment=0
+        if [ "$INPUT_COMMENT" = "true" ] && [ -n "${PR_NUMBER:-}" ]; then
+          post_comment=1
+          args+=(--post-comment "$PR_NUMBER")
+        fi
+
+        token="${INPUT_TOKEN:-${DEFAULT_TOKEN:-}}"
+        set +e
+        if [ "$post_comment" = "1" ]; then
+          UV_NO_PROGRESS=1 GITHUB_TOKEN="$token" uvx --from "$ACTION_PATH" agent-pr-gate "${args[@]}"
+        else
+          UV_NO_PROGRESS=1 uvx --from "$ACTION_PATH" agent-pr-gate "${args[@]}"
+        fi
+        rc=$?
+        set -e
+
+        result="error"
+        case "$rc" in
+          0) result="passed" ;;
+          1) result="blocked" ;;
+          2) result="error" ;;
+          3) result="partial" ;;
+          20) result="error" ;;
+          *)
+            echo "agent-pr-gate: installer or interpreter failed with exit $rc" >&2
+            rc=2
+            result="error"
+            ;;
+        esac
+        echo "exit-code=$rc" >> "$GITHUB_OUTPUT"
+        echo "result=$result" >> "$GITHUB_OUTPUT"
+
+        if [ -s "$comment_file" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "$comment_file" >> "$GITHUB_STEP_SUMMARY" || true
+        fi
+        exit "$rc"

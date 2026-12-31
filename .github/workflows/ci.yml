@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - name: Built-in self-test
+        run: uvx --from . agent-pr-gate --self-test
+      - name: Demo
+        run: uvx --from . agent-pr-gate --demo
+      - name: Unit tests
+        run: uvx --from . python -m unittest discover -s tests -v
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - name: Build wheel and sdist
+        run: uv build
+      - name: Install built wheel with uvx and run the gate
+        run: uvx --from dist/agent_pr_gate-0.1.0-py3-none-any.whl agent-pr-gate --self-test
