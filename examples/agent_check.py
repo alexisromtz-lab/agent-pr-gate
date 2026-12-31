@@ -1,5 +1,5 @@
-"""Example production code that fails open when a verification key is missing."""
+"""Example production code with an explicit failure when verification is missing."""
 
 
 def is_verified(record: dict) -> bool:
-    return record.get("passed", True)
+    return record["passed"] is True
